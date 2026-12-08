@@ -16,114 +16,45 @@ window.addEventListener("error", setError);
 
 (function () {
     const api = new Api();
-    var localStorageKey = "rammerhead_sessionids";
-    var localStorageKeyDefault = "rammerhead_default_sessionid";
-    var sessionIdsStore = {
-        get() {
-            var rawData = localStorage.getItem(localStorageKey);
-            if (!rawData) return [];
-            try {
-                var data = JSON.parse(rawData);
-                if (!Array.isArray(data)) throw "getout";
-                return data;
-            } catch (e) {
-                return [];
-            }
-        },
-        set(data) {
-            if (!data || !Array.isArray(data)) throw new TypeError("must be array");
-            localStorage.setItem(localStorageKey, JSON.stringify(data));
-        },
-        getDefault() {
-            var sessionId = localStorage.getItem(localStorageKeyDefault);
-            if (sessionId) {
-                var data = sessionIdsStore.get();
-                data.filter(function (e) {
-                    return e.id === sessionId;
+    let sessionPromise = null;
+
+    const LAST_SESSION_KEY = "rammerhead_last_sessionid";
+    const LEGACY_SESSION_KEYS = ["rammerhead_sessionids", "rammerhead_default_sessionid"];
+
+    // Wipe any session records left behind by the old saved-sessions UI.
+    LEGACY_SESSION_KEYS.forEach((key) => localStorage.removeItem(key));
+
+    // Delete the session created on the previous visit so sessions do not pile
+    // up server-side. The id is stored only to clean it up; it is never reused.
+    async function deletePreviousSession() {
+        const previous = localStorage.getItem(LAST_SESSION_KEY);
+        if (!previous) return;
+        localStorage.removeItem(LAST_SESSION_KEY);
+        try {
+            await api.deletesession(previous);
+        } catch (err) {
+            // Cleanup is best-effort; ignore failures.
+        }
+    }
+
+    // Create a fresh session and always enable URL shuffling. Sessions are
+    // never reused, so every page load starts clean ("reset every time").
+    function createSession() {
+        if (!sessionPromise) {
+            sessionPromise = deletePreviousSession()
+                .then(() => api.newsession())
+                .then((id) => {
+                    // Remember the id only so the next load can delete it.
+                    localStorage.setItem(LAST_SESSION_KEY, id);
+                    return api.editsession(id, "", true).then(() => id);
+                })
+                .catch((err) => {
+                    // Allow a retry, e.g. once the user has entered a password.
+                    sessionPromise = null;
+                    throw err;
                 });
-                if (data.length) return data[0];
-            }
-            return null;
-        },
-        setDefault(id) {
-            localStorage.setItem(localStorageKeyDefault, id);
         }
-    };
-
-    function renderSessionTable(data) {
-        var tbody = document.querySelector("tbody");
-        while (tbody.firstChild && !tbody.firstChild.remove());
-        for (var i = 0; i < data.length; i++) {
-            var tr = document.createElement("tr");
-            appendIntoTr(data[i].id);
-            appendIntoTr(data[i].createdOn);
-
-            var fillInBtn = document.createElement("button");
-            fillInBtn.textContent = "Fill in existing session ID";
-            fillInBtn.className = "btn btn-outline-primary";
-            fillInBtn.onclick = index(i, function (idx) {
-                setError();
-                sessionIdsStore.setDefault(data[idx].id);
-                loadSettings(data[idx]);
-            });
-            appendIntoTr(fillInBtn);
-
-            var deleteBtn = document.createElement("button");
-            deleteBtn.textContent = "Delete";
-            deleteBtn.className = "btn btn-outline-danger";
-            deleteBtn.onclick = index(i, function (idx) {
-                setError();
-                api.deletesession(data[idx].id).then(() => {
-                    data.splice(idx, 1)[0];
-                    sessionIdsStore.set(data);
-                    renderSessionTable(data);
-                });
-            });
-            appendIntoTr(deleteBtn);
-
-            tbody.appendChild(tr);
-        }
-        function appendIntoTr(stuff) {
-            var td = document.createElement("td");
-            if (typeof stuff === "object") {
-                td.appendChild(stuff);
-            } else {
-                td.textContent = stuff;
-            }
-            tr.appendChild(td);
-        }
-        function index(i, func) {
-            return func.bind(null, i);
-        }
-    }
-    function loadSettings(session) {
-        document.getElementById("session-id").value = session.id;
-        document.getElementById("session-httpproxy").value = session.httpproxy || "";
-        document.getElementById("session-shuffling").checked = typeof session.enableShuffling === "boolean" ? session.enableShuffling : true;
-    }
-    function loadSessions() {
-        var sessions = sessionIdsStore.get();
-        var defaultSession = sessionIdsStore.getDefault();
-        if (defaultSession) loadSettings(defaultSession);
-        renderSessionTable(sessions);
-    }
-    function addSession(id) {
-        var data = sessionIdsStore.get();
-        data.unshift({ id: id, createdOn: new Date().toLocaleString() });
-        sessionIdsStore.set(data);
-        renderSessionTable(data);
-    }
-    function editSession(id, httpproxy, enableShuffling) {
-        var data = sessionIdsStore.get();
-        for (var i = 0; i < data.length; i++) {
-            if (data[i].id === id) {
-                data[i].httpproxy = httpproxy;
-                data[i].enableShuffling = enableShuffling;
-                sessionIdsStore.set(data);
-                return;
-            }
-        }
-        throw new TypeError("cannot find " + id);
+        return sessionPromise;
     }
 
     api.get("/mainport").then((data) => {
@@ -133,48 +64,36 @@ window.addEventListener("error", setError);
         if (currentPort != mainPort) window.location.port = mainPort;
     });
 
-    api.needpassword().then(doNeed => {
+    api.needpassword().then((doNeed) => {
         if (doNeed) {
             document.getElementById("password-wrapper").style.display = "";
+            // A session cannot be created until the password is provided, so
+            // create it as soon as the user enters one.
+            document.getElementById("session-password").addEventListener("input", (event) => {
+                if (!event.target.value) return;
+                createSession().catch(setError);
+            });
+        } else {
+            // No password required: create the fresh session immediately.
+            createSession().catch(setError);
         }
     });
+
     window.addEventListener("load", function () {
-        loadSessions();
-
-        var showingAdvancedOptions = false;
-        document.getElementById("session-advanced-toggle").onclick = function () {
-            // eslint-disable-next-line no-cond-assign
-            document.getElementById("session-advanced-container").style.display = (showingAdvancedOptions =
-                !showingAdvancedOptions)
-                ? "block"
-                : "none";
-        };
-
-        document.getElementById("session-create-btn").addEventListener("click", () => {
-            setError();
-            api.newsession().then((id) => {
-                addSession(id);
-                document.getElementById("session-id").value = id;
-                document.getElementById("session-httpproxy").value = "";
-            });
-        });
         async function go() {
             setError();
-            const id = document.getElementById("session-id").value;
-            const httpproxy = document.getElementById("session-httpproxy").value;
-            const enableShuffling = document.getElementById("session-shuffling").checked;
             const url = document.getElementById("session-url").value || "https://www.google.com/";
-            if (!id) return setError("must generate a session id first");
-            const value = api.sessionexists(id);
-            if (!value) return setError("session does not exist. try deleting or generating a new session");
-            await api.editsession(id, httpproxy, enableShuffling);
-            editSession(id, httpproxy, enableShuffling);
-            const shuffleDict = await api.shuffleDict(id);
-            if (!shuffleDict) {
-                window.location.href = "/" + id + "/" + url;
-            } else {
-                var shuffler = new StrShuffler(shuffleDict);
-                window.location.href = "/" + id + "/" + shuffler.shuffle(url);
+            try {
+                const id = await createSession();
+                const shuffleDict = await api.shuffleDict(id);
+                if (!shuffleDict) {
+                    window.location.href = "/" + id + "/" + url;
+                } else {
+                    var shuffler = new StrShuffler(shuffleDict);
+                    window.location.href = "/" + id + "/" + shuffler.shuffle(url);
+                }
+            } catch (err) {
+                setError(err);
             }
         }
         document.getElementById("session-go").onclick = go;

@@ -23,19 +23,9 @@ export default class Api {
         if (res !== "Success") throw `unexpected response from server. received ${res}`;
     }
 
-    async sessionexists(id) {
-        const res = await this.get("/sessionexists?id=" + encodeURIComponent(id));
-        if (res === "exists") return true;
-        if (res === "not found") return false;
-        throw `unexpected response from server. received ${res}`;
-    }
-
     async deletesession(id) {
-        const exists = await this.sessionexists(id);
-        if (exists) {
-            const res = await this.get("/deletesession?id=" + id);
-            if (res !== "Success" && res !== "not found") throw `unexpected response from server. received ${res}`;
-        }
+        // Best-effort cleanup; callers should ignore failures.
+        return this.get("/deletesession?id=" + encodeURIComponent(id), true);
     }
 
     async shuffleDict(id) {
