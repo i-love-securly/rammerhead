@@ -12,6 +12,18 @@ function setError(err) {
     }
 }
 
+// Turn whatever the user typed into a URL: pass through full URLs, assume
+// https:// for bare domains/IPs, and fall back to a web search otherwise.
+function normalizeUrl(input) {
+    const value = input.trim();
+    if (!value) return "https://www.google.com/";
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return value;
+    const hostLike = /^([\w-]+\.)+[a-z]{2,}(:\d+)?([\/?#].*)?$/i;
+    const ipLike = /^\d{1,3}(\.\d{1,3}){3}(:\d+)?([\/?#].*)?$/;
+    if (hostLike.test(value) || ipLike.test(value)) return "https://" + value;
+    return "https://www.google.com/search?q=" + encodeURIComponent(value);
+}
+
 window.addEventListener("error", setError);
 
 (function () {
@@ -82,7 +94,7 @@ window.addEventListener("error", setError);
     window.addEventListener("load", function () {
         async function go() {
             setError();
-            const url = document.getElementById("session-url").value || "https://www.google.com/";
+            const url = normalizeUrl(document.getElementById("session-url").value);
             try {
                 const id = await createSession();
                 const shuffleDict = await api.shuffleDict(id);
